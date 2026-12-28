@@ -5,8 +5,8 @@ location. Install Rust and Cargo (Rust 1.88 or newer) from [rustup](https://rust
 then run `./install.sh` from the checkout, or invoke its absolute path from any
 directory. The POSIX shell script builds and launches a small Ratatui installer.
 The first build needs internet access to download the locked Rust dependencies;
-subsequent runs reuse the build. No North daemon, OpenCode plugin, or Claude Code
-plugin is installed.
+subsequent runs reuse the build. The installer manages the instructions, agents,
+commands, skills and optional [global OpenCode hooks](opencode-hooks.md).
 
 ## Choose a tool
 
@@ -36,7 +36,7 @@ in this order:
 | Workflow | Auto commit, North pipeline |
 | Skills | Individually selectable engineering and project skills |
 | OpenSpec | OpenSpec CLI |
-| Installation | Merge installations |
+| Installation | OpenCode hooks (all projects) for OpenCode only, Merge installations |
 
 Use Up/Down (or j/k) to move and Space to toggle an option. `a` and `n` select
 or clear only the regular **Skills** category, preserving the **Workflow**,
@@ -80,6 +80,13 @@ one mode is linked. The `a` and `n` shortcuts leave this choice unchanged. Rerun
 preserve the mode; installations from before commit modes were introduced start
 with Auto commit unchecked and add `commit` when you apply. The mode affects
 local commits, not pushing to a remote.
+
+**OpenCode hooks (all projects)** links the plugin into the user's OpenCode
+configuration. Restart OpenCode and any running server once. Every worktree
+uses the hooks automatically unless you explicitly disabled it. North stores
+session snapshots and learned file associations separately for each root.
+No project command or npm install is needed. See [OpenCode hooks](opencode-hooks.md)
+for data retention, project overrides and migration from the standalone loader.
 
 The optional **OpenSpec CLI** checkbox starts unchecked. Select it with Space
 to install OpenSpec if it is missing.
@@ -179,10 +186,9 @@ if neither exists. It preserves JSONC comments and unrelated formatting.
 North's defaults come from `assets/opencode/opencode.json`; the installer also
 adds the absolute path to North's shared instructions. Objects merge recursively,
 missing settings are added, and arrays (including `plugin` and `instructions`)
-are extended with unique entries. Existing scalar values win conflicts. This
-supports future bundled plugins by adding their entries to the `plugin` array in
-North's config; no plugins are bundled yet. OpenCode loads configured plugins
-itself. Merge mode leaves your `AGENTS.md` active alongside North's instructions,
+are extended with unique entries. Existing scalar values win conflicts. The
+optional hook loader uses OpenCode's plugin discovery directory and leaves
+these settings untouched. Merge mode leaves your `AGENTS.md` active alongside North's instructions,
 as described in [OpenCode's custom instructions documentation](https://opencode.ai/docs/rules/#custom-instructions).
 
 For Claude Code, merge mode appends one line to `CLAUDE.md` in
@@ -252,12 +258,14 @@ If the checkout moves, run its `install.sh` from the new location to update link
 using the saved installation state.
 
 Press `u` in the installed menu, then `y`, to uninstall. North removes its matching
-instruction, command, agent, and skill links, restores the backup to `AGENTS.md`
+instruction, command, agent, skill and plugin links, restores the backup to `AGENTS.md`
 or `CLAUDE.md` when present, and removes its installation state. With no
 original instructions, the instructions file is simply removed. The checkout,
 project plans and memories, unrelated skills, user replacements for agent/skill
 links, the other tool's installation, and other configuration remain. You can
-delete the checkout yourself afterward.
+delete the checkout yourself afterward. Unchecking the hooks option or uninstalling
+North preserves per-project settings, private knowledge and session history.
+Restart OpenCode and any running server to unload the plugin.
 
 If you replaced North's instructions link with your own file, move that file aside
 before uninstalling so North can restore the original backup. A missing saved
@@ -280,6 +288,8 @@ select an action using the same installation logic:
 ```sh
 ./install.sh --all                         # All skills, Auto commit, and North pipeline
 ./install.sh --tool claude --all           # The same for Claude Code
+./install.sh --hooks                       # Global OpenCode hooks, keep selected skills
+./install.sh --all --hooks                 # All skills plus global OpenCode hooks
 ./install.sh --all --openspec              # Also install OpenSpec if missing
 ./install.sh --openspec                    # Keep skill selection; ensure OpenSpec
 ./install.sh --merge                       # Keep skills; merge existing OpenCode config
@@ -295,20 +305,20 @@ select an action using the same installation logic:
 ./install.sh --help
 ```
 
-`--tool` accepts `opencode` or `claude` and combines with every other option.
-Without it, unattended options act on OpenCode, and the interactive installer
-asks. `--openspec` and `--merge` can be combined with each other, `--all`, or `--skills`,
-but not `--uninstall`. Either used alone preserves the current skill selection
-(all skills on first install). Once enabled, merge mode persists for unattended
-updates; uncheck it in the TUI to return to the default installation mode.
+`--tool` accepts `opencode` or `claude`. Unattended options default to OpenCode.
+Only OpenCode supports `--hooks`. You can combine `--hooks`, `--openspec` and
+`--merge` with each other and with `--all` or `--skills`. Without a skill
+selection they keep the current skills (all skills on first install). Merge
+and hooks selections persist on unattended updates. Uncheck either option
+in the TUI to turn it off. Use `--uninstall` separately from install options.
+
 For `--skills`, including `auto-commit` checks Auto commit; omitting it selects
 `commit`. Explicit `commit` is also accepted; requesting both modes is an error.
 `--skills` is an explicit selection: include `north-pipeline` to enable the entire
 group and its prerequisites. The older individual names `north-plan`,
 `north-explore`, `north-execute`, `north-save`, and `invoke-memory` are accepted
 as aliases that enable the full group. `--all` enables all regular skills,
-Auto commit, and North pipeline; it does not enable merge mode on first
-installation or install OpenSpec.
+Auto commit and North pipeline. Hooks, merge mode and OpenSpec remain optional.
 
 Without merge mode, the installer leaves the tool's own configuration untouched.
 OpenCode documents [agent discovery](https://opencode.ai/docs/agents/),

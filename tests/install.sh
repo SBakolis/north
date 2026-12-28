@@ -29,6 +29,7 @@ check_artifact_contracts() {
 cd "$tmp"
 env XDG_CONFIG_HOME="$config_root" sh "$root/install.sh" --all
 run --all
+[ ! -e "$config/plugins" ]
 [ "$(readlink "$config/AGENTS.md")" = "$root/assets/opencode/instructions/core.md" ]
 for source in "$root"/assets/opencode/agents/*.md; do
     [ "$(readlink "$config/agents/$(basename "$source")")" = "$source" ]
@@ -242,15 +243,17 @@ env XDG_CONFIG_HOME='' HOME="$tmp/home" "$binary" --repo "$root" --uninstall
 
 # Source paths with spaces and relocation are supported using tracked old targets.
 mkdir "$tmp/source with spaces"
-cp -R "$root/assets" "$tmp/source with spaces/"
+cp -R "$root/assets" "$root/hooks" "$tmp/source with spaces/"
 config_root="$tmp/relocation config"
 config=$config_root/opencode
-run --all
+run --all --hooks
 env XDG_CONFIG_HOME="$config_root" "$binary" --repo "$tmp/source with spaces" --skills explain-code
 [ "$(readlink "$config/skills/explain-code")" = "$tmp/source with spaces/assets/skills/explain-code" ]
 [ "$(readlink "$config/commands/north.md")" = "$tmp/source with spaces/assets/opencode/commands/north.md" ]
+[ "$(readlink "$config/plugins/north-hooks.js")" = "$tmp/source with spaces/hooks/src/plugin.mjs" ]
 env XDG_CONFIG_HOME="$config_root" "$binary" --repo "$tmp/source with spaces" --uninstall
 [ ! -e "$config/AGENTS.md" ]
+[ ! -L "$config/plugins/north-hooks.js" ]
 
 # Links left by the original shell installer, which used the flat asset layout,
 # can be managed without a state file and move to the OpenCode asset layout.
@@ -284,10 +287,24 @@ grep -q 'assets/opencode/instructions/core.md' "$config/opencode.json"
 grep -q 'assets/opencode/instructions/core.md' "$config/opencode.jsonc"
 grep -q '// keep this comment' "$config/opencode.jsonc"
 cp "$config/opencode.jsonc" "$tmp/merged.jsonc"
+# Hooks apply globally without enabling skills or creating per-project settings.
+loader="$config/plugins/north-hooks.js"
+fail --hooks --uninstall
+fail --hooks --hooks
+[ ! -L "$loader" ]
+run --hooks
+run --tool opencode --hooks
+[ "$(readlink "$loader")" = "$root/hooks/src/plugin.mjs" ]
+[ ! -e "$config_root/north/hooks" ]
+[ -L "$config/skills/explain-code" ]
+[ ! -e "$config/skills/unity-ui" ]
+[ ! -L "$config/AGENTS.md" ]
 run --skills explain-code
+[ -L "$loader" ]
 cmp "$config/opencode.jsonc" "$tmp/merged.jsonc"
 fail --merge --uninstall
 run --uninstall
+[ ! -L "$loader" ]
 cmp "$config/opencode.json" "$tmp/original.json"
 cmp "$config/opencode.jsonc" "$tmp/original.jsonc"
 [ "$(cat "$config/AGENTS.md")" = 'my instructions' ]
@@ -305,6 +322,8 @@ claude_fail() {
 }
 if run --tool cursor --all; then exit 1; fi
 if run --tool; then exit 1; fi
+claude_fail --hooks
+[ ! -e "$claude_root" ]
 mkdir -p "$claude_root"
 printf '# My rules\n' > "$claude_root/CLAUDE.md"
 claude --all

@@ -84,6 +84,28 @@ subagent to plan the login change" in Claude Code.
 See [installation](docs/installation.md) for existing configurations, updates,
 and removal, and [architecture](docs/architecture.md) for the workflow.
 
+## Optional OpenCode hooks
+
+Select **OpenCode hooks (all projects)** under **Installation**, or run this
+once from the North checkout and restart OpenCode and any running server.
+
+```sh
+./install.sh --hooks
+```
+
+[Hooks](docs/opencode-hooks.md) work automatically in existing and future
+OpenCode projects. Each worktree builds its own private knowledge of files
+edited together and recent session activity. North can recall that context
+alongside relevant records from the project's `north/` directory. Only
+`/north-save` writes shared implementation memories. No project setup is required.
+
+Hooks also check edits, track tool outcomes and supply compaction checkpoints.
+Short goal excerpts are saved by default and relevant evidence can reach the
+model. Project ESLint is opt-in. The checkbox starts unchecked even with
+`--all`. Uncheck it to remove the global plugin while preserving project data.
+
+## Project artifacts
+
 See the [execution plan format](docs/plan-format.md) for linked task files,
 statuses, and resuming work. Plans and memories live in the working project,
 honoring its configured North directory. Coordination runs through agent
