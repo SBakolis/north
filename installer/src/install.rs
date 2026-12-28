@@ -11,6 +11,8 @@ use std::{
 };
 
 const STATE: &str = ".north-installation.json";
+const HOOK_LINK: &str = "plugins/north-hooks.js";
+const HOOK_SOURCE: &str = "hooks/src/plugin.mjs";
 const COMMIT: &str = "commit";
 pub const AUTO_COMMIT: &str = "auto-commit";
 pub const NORTH_PIPELINE: &str = "north-pipeline";
@@ -70,6 +72,9 @@ fn skill_command_enabled(
 // Skills are shared; instructions, agents, and commands are tool-specific.
 // Earlier OpenCode installations linked to the flat `assets/` layout.
 fn asset_sources(tool: Tool, repo: &Path, relative: &Path) -> Vec<PathBuf> {
+    if tool == Tool::OpenCode && relative == Path::new(HOOK_LINK) {
+        return vec![repo.join(HOOK_SOURCE)];
+    }
     let assets = repo.join("assets");
     let mut sources = Vec::new();
     if relative == Path::new(tool.instructions()) {
@@ -166,7 +171,9 @@ fn read_state(config: &Path, tool: Tool) -> Result<Option<State>> {
                 .all(|part| matches!(part, Component::Normal(_))),
             "Invalid path in North installation state"
         );
-        if relative != Path::new(tool.instructions()) {
+        if relative != Path::new(tool.instructions())
+            && !(tool == Tool::OpenCode && relative == Path::new(HOOK_LINK))
+        {
             ensure!(
                 parts.len() == 2
                     && ["skills", "agents", "commands"]
@@ -294,6 +301,12 @@ impl Installation {
             .is_some_and(|state| !state.configs.is_empty())
     }
 
+    pub fn hooks_selected(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.links.contains_key(Path::new(HOOK_LINK)))
+    }
+
     pub fn selected_skills(&self) -> BTreeSet<String> {
         if !self.installed() {
             return self.skill_names();
@@ -334,6 +347,9 @@ impl Installation {
         check_directory(&self.config.join("agents"))?;
         check_directory(&self.config.join("skills"))?;
         check_directory(&self.config.join("commands"))?;
+        if self.hooks_selected() {
+            check_directory(&self.config.join("plugins"))?;
+        }
         Ok(lock)
     }
 
@@ -401,7 +417,21 @@ impl Installation {
         self.apply_with_merge(selected, self.merging())
     }
 
-    pub fn apply_with_merge(&self, selected: &BTreeSet<String>, merge: bool) -> Result<()> {
+    #[cfg(test)]
+    fn apply_with_merge(&self, selected: &BTreeSet<String>, merge: bool) -> Result<()> {
+        self.apply_options(selected, merge, self.hooks_selected())
+    }
+
+    pub fn apply_options(
+        &self,
+        selected: &BTreeSet<String>,
+        merge: bool,
+        hooks: bool,
+    ) -> Result<()> {
+        ensure!(
+            !hooks || self.tool == Tool::OpenCode,
+            "Hooks require OpenCode"
+        );
         let pipeline = pipeline_enabled(selected);
         let selected = self.resolved_skills(selected)?;
         let _lock = self.lock()?;
@@ -425,7 +455,7 @@ impl Installation {
         }
         let instructions = Path::new(self.tool.instructions());
         let pipeline_commands = self.tool.pipeline_commands();
-        let desired: BTreeMap<_, _> = self
+        let mut desired: BTreeMap<_, _> = self
             .available
             .iter()
             .filter(|(relative, _)| {
@@ -440,6 +470,12 @@ impl Installation {
             })
             .map(|(relative, source)| (relative.clone(), source.clone()))
             .collect();
+        if hooks {
+            check_directory(&self.config.join("plugins"))?;
+            let source = self.repo.join(HOOK_SOURCE);
+            ensure!(source.is_file(), "Missing {}", source.display());
+            desired.insert(HOOK_LINK.into(), source);
+        }
         let agents = self.config.join(instructions);
         let backup = self.config.join(self.tool.backup());
         let mut has_backup = self.state.as_ref().is_some_and(|state| state.backup);
@@ -501,6 +537,11 @@ impl Installation {
                     );
                     actions.push(Change::Rename(agents.clone(), backup.clone()));
                     has_backup = true;
+                } else if relative == Path::new(HOOK_LINK) {
+                    bail!(
+                        "Refusing to replace {}. If installed separately, run 'node hooks/cli.mjs uninstall' from its original North checkout before using --hooks.",
+                        target.display()
+                    );
                 } else {
                     bail!(
                         "Refusing to replace {}; move the conflicting file or link aside first",
@@ -538,6 +579,9 @@ impl Installation {
         fs::create_dir_all(self.config.join("agents"))?;
         fs::create_dir_all(self.config.join("skills"))?;
         fs::create_dir_all(self.config.join("commands"))?;
+        if hooks {
+            fs::create_dir_all(self.config.join("plugins"))?;
+        }
         transact(&actions, || write_state(&self.config, &bytes))
     }
 
@@ -870,6 +914,104 @@ mod tests {
             "claude command",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn hooks_are_optional_persistent_and_independent_of_merge_and_skills() {
+        let (_temp, repo, config) = fixture();
+        let load = || Installation::load(&repo, Tool::OpenCode, &config).unwrap();
+        let target = config.join(HOOK_LINK);
+        let selected = BTreeSet::from(["one".into()]);
+        // An incomplete checkout can still install skills without hooks.
+        assert!(load().apply_options(&selected, false, true).is_err());
+        assert!(!config.join(STATE).exists());
+        load().apply(&selected).unwrap();
+        assert!(!load().hooks_selected());
+        assert!(!config.join("plugins").exists());
+        fs::create_dir_all(repo.join("hooks/src")).unwrap();
+        fs::write(repo.join(HOOK_SOURCE), "export default {}").unwrap();
+
+        load().apply_options(&selected, true, true).unwrap();
+        assert!(load().hooks_selected());
+        assert_eq!(load().selected_skills(), selected);
+        assert!(matches_link(
+            &target,
+            &repo.canonicalize().unwrap().join(HOOK_SOURCE)
+        ));
+        let original_config = fs::read(config.join("opencode.json")).unwrap();
+        load().apply(&selected).unwrap();
+        assert!(load().hooks_selected());
+        // Toggling just this option removes the loader and preserves merge mode.
+        load().apply_options(&selected, true, false).unwrap();
+        assert!(!exists(&target).unwrap());
+        assert!(!load().hooks_selected());
+        assert_eq!(
+            fs::read(config.join("opencode.json")).unwrap(),
+            original_config
+        );
+        assert_eq!(load().selected_skills(), selected);
+    }
+
+    #[test]
+    fn hooks_never_manage_a_foreign_plugin_or_follow_a_redirected_directory() {
+        let (temp, repo, config) = fixture();
+        let load = || Installation::load(&repo, Tool::OpenCode, &config).unwrap();
+        fs::create_dir_all(repo.join("hooks/src")).unwrap();
+        fs::write(repo.join(HOOK_SOURCE), "export default {}").unwrap();
+        let target = config.join(HOOK_LINK);
+        let plugins = config.join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(&target, "user plugin").unwrap();
+        let skills = BTreeSet::new();
+        assert!(load().apply_options(&skills, true, true).is_err());
+        assert!(!config.join("opencode.json").exists());
+        assert!(!config.join(STATE).exists());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "user plugin");
+        fs::remove_file(&target).unwrap();
+        load().apply_options(&skills, false, true).unwrap();
+        let external = temp.path().join("elsewhere");
+        fs::rename(&plugins, &external).unwrap();
+        symlink(&external, &plugins).unwrap();
+        assert!(load().uninstall().is_err());
+        assert!(load().apply_options(&skills, false, false).is_err());
+        assert!(target.is_symlink());
+        fs::remove_file(&plugins).unwrap();
+        fs::rename(&external, &plugins).unwrap();
+        fs::remove_file(&target).unwrap();
+        fs::write(&target, "replacement").unwrap();
+        load().uninstall().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn installer_state_only_allows_the_exact_opencode_hook_link() {
+        let (_temp, repo, config) = fixture();
+        add_claude(&repo);
+        for (tool, link, source) in [
+            (Tool::Claude, HOOK_LINK, HOOK_SOURCE),
+            (
+                Tool::OpenCode,
+                "plugins/other.js",
+                "assets/opencode/plugins/other.js",
+            ),
+            (Tool::OpenCode, HOOK_LINK, "hooks/cli.mjs"),
+        ] {
+            let config = config.join(tool.id());
+            let install = Installation::load(&repo, tool, &config).unwrap();
+            if tool == Tool::Claude {
+                assert!(
+                    install
+                        .apply_options(&BTreeSet::new(), false, true)
+                        .is_err()
+                );
+            }
+            install.apply(&BTreeSet::new()).unwrap();
+            let mut state = read_state(&config, tool).unwrap().unwrap();
+            state.links.insert(link.into(), state.repo.join(source));
+            fs::write(config.join(STATE), serde_json::to_vec(&state).unwrap()).unwrap();
+            assert!(Installation::load(&repo, tool, &config).is_err());
+            fs::remove_dir_all(config).unwrap();
+        }
     }
 
     fn add_commit_modes(repo: &Path) {

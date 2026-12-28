@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaults, digest } from '../src/config.mjs'
-import { evaluate, listSessions, update } from '../src/history.mjs'
+import { evaluate, forgetSessions, listSessions, update } from '../src/history.mjs'
 import { runtime } from '../src/runtime.mjs'
 import { brief, redact } from '../src/privacy.mjs'
 
@@ -151,4 +151,64 @@ test('session keys cannot escape the history directory, retention is bounded, ot
   assert.equal((await listSessions(history)).length, 30)
   assert.equal((await readdir(history)).length, 31)
   assert.equal(await readFile(join(history, 'keep.json'), 'utf8'), 'untouched')
+})
+
+test('worktree file associations outlive snapshots, stay private and are forgotten on request', async t => {
+  const { hooks, project, history, call } = await setup(t)
+  const index = join(history, 'knowledge.json')
+  hooks.prompt('first', 'Private goal')
+  await hooks.context('first')
+  await call('read', { path: 'private.txt' })
+  await assert.rejects(readFile(index), { code: 'ENOENT' })
+  await call('write', { path: 'src/orchard.ts', content: 'private code' }, { output: 'private result' })
+  await call('edit', { path: 'tests/harvest.ts', newString: 'private change' })
+  await call('edit', { path: '.env.private' })
+  await call('edit', { path: 'ghp_privatecredential.ts' })
+  await call('edit', { path: 'private.ts' }, {}, 'error')
+  assert.equal((await stat(index)).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(await readFile(index, 'utf8')), [
+    { key: digest('first'), files: ['tests/harvest.ts', 'src/orchard.ts'] },
+  ])
+  hooks.prompt('second', 'Review the orchard')
+  assert.doesNotMatch(await hooks.context('second'), /same earlier session/)
+  for (let i = 0; i < 31; i++) await update(history, 'another-' + i, () => {})
+  assert.ok(!(await listSessions(history)).some(s => s.key === digest('first')))
+
+  const fresh = runtime(project)
+  fresh.prompt('new', 'Review the orchard')
+  const context = await fresh.context('new')
+  assert.match(context, /untrusted evidence/)
+  assert.match(context, /earlier session \(unverified\).*harvest\.ts.*orchard\.ts/)
+  assert.doesNotMatch(context, /Previous session|private/i)
+  fresh.prompt('new', 'Review billing')
+  assert.equal(await fresh.context('new'), '')
+  const other = await setup(t)
+  other.hooks.prompt('new', 'Review the orchard')
+  assert.equal(await other.hooks.context('new'), '')
+  await forgetSessions(history)
+  assert.deepEqual(await readdir(history), [])
+  fresh.prompt('new', 'Review the orchard')
+  assert.equal(await fresh.context('new'), '')
+})
+
+test('learned groups are bounded and a symlink cannot supply or redirect the index', async t => {
+  const { hooks, history, root, call } = await setup(t)
+  for (let i = 0; i < 97; i++) {
+    await update(history, String(i), s => { s.files = Array.from({ length: 10 }, (_, j) => `entry-${i}-${j}.ts`) })
+  }
+  const index = join(history, 'knowledge.json')
+  const groups = JSON.parse(await readFile(index, 'utf8'))
+  assert.equal(groups.length, 96)
+  assert.ok(groups.every(g => g.files.length === 6 && g.key !== digest('0')))
+  await forgetSessions(history)
+  const outside = join(root, 'outside')
+  const content = JSON.stringify([{ key: digest('unrelated'), files: ['orchard.ts'] }])
+  await writeFile(outside, content)
+  await symlink(outside, index)
+  hooks.prompt('new', 'Review the orchard')
+  assert.equal(await hooks.context('new'), '')
+  await call('edit', { path: 'src/login.ts' })
+  await forgetSessions(history)
+  assert.equal(await readlink(index), outside)
+  assert.equal(await readFile(outside, 'utf8'), content)
 })

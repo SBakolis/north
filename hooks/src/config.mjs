@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readlink, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, parse, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const defaults = {
   directory: 'north',
@@ -45,6 +46,13 @@ export async function ensureDirectory(path) {
   if (!(await lstat(path)).isDirectory()) throw new Error('Expected a directory at ' + path)
 }
 
+// Only the installer's exact link opts every worktree in. The standalone
+// loader remains scoped to projects explicitly enabled by its owner.
+export async function globalLoader(entry) {
+  if (!(await inspect(entry))?.isSymbolicLink()) return false
+  return await readlink(entry) === fileURLToPath(new URL('./plugin.mjs', import.meta.url))
+}
+
 // A repository cannot authorize its own code to run. Read settings only from
 // the user's config directory, keyed by the exact canonical worktree path.
 export async function readSettings(path) {
@@ -68,16 +76,21 @@ export async function readSettings(path) {
   return options
 }
 
+export async function projectSettings(settings, global) {
+  if (global && await inspect(settings + '.disabled')) return null
+  return await readSettings(settings) ?? (global ? defaults : null)
+}
+
 export async function activeProject(directory, worktree) {
   if (!directory || !isAbsolute(directory)) return
   const cwd = await realpath(directory)
   let root = cwd
-  if (worktree && isAbsolute(worktree) && worktree !== parse(worktree).root) {
+  if (worktree && isAbsolute(worktree)) {
     const candidate = await realpath(worktree)
     const rel = relative(candidate, cwd)
-    if (!isAbsolute(rel) && !/^\.\.(?:[/\\]|$)/.test(rel)) root = candidate
+    if (candidate !== parse(candidate).root && !isAbsolute(rel) && !/^\.\.(?:[/\\]|$)/.test(rel)) root = candidate
   }
-  const { settings, history } = locations(root)
-  const options = await readSettings(settings)
+  const { entry, settings, history } = locations(root)
+  const options = await projectSettings(settings, await globalLoader(entry))
   if (options) return { root, history, options: { ...options, cwd } }
 }

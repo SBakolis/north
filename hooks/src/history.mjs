@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { digest, ensureDirectory, inspect } from './config.mjs'
 import { redact } from './privacy.mjs'
 
 const keep = 30
+const knowledgeFile = 'knowledge.json'
+const groupLimit = 96
+const pathLimit = 6
 const sessionFile = /^[a-f0-9]{64}\.json$/
 const queues = new Map()
 
@@ -34,9 +37,54 @@ export async function listSessions(history) {
 }
 
 export async function forgetSessions(history) {
-  for (const path of await listFiles(history)) {
+  if (!(await inspect(history))?.isDirectory()) return
+  for (const path of [...await listFiles(history), join(history, knowledgeFile)]) {
     if ((await inspect(path))?.isFile()) await unlink(path)
   }
+}
+
+async function writeRecord(path, data) {
+  const temp = path + '.' + randomUUID()
+  try {
+    await writeFile(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
+    await rename(temp, path)
+  } finally {
+    await unlink(temp).catch(() => {})
+  }
+}
+
+// Keep file associations beyond the short-lived session history. No goals,
+// tasks, tool input or test claims belong in this longer-lived index.
+function indexable(file) {
+  return typeof file === 'string' && file.length > 0 && file.length <= 200 &&
+    !/(?:^|\/)(?:\.\.|\.git|node_modules|\.env(?:\..*)?|[^/]+\.(?:pem|key))(?:\/|$)|^\/|\[redacted\]|[\x00-\x1f]/i.test(file)
+}
+
+async function readGroups(history) {
+  if (!(await inspect(history))?.isDirectory()) return []
+  const path = join(history, knowledgeFile)
+  const stat = await inspect(path)
+  if (!stat) return []
+  if (!stat.isFile() || stat.size > 512 * 1024) return null
+  const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const raw = await readFile(path, { encoding: 'utf8', flag })
+  let groups
+  try { groups = JSON.parse(raw) } catch { return null }
+  if (!Array.isArray(groups) || groups.length > groupLimit || !groups.every(g =>
+    typeof g?.key === 'string' && sessionFile.test(g.key + '.json') && Array.isArray(g.files) &&
+    g.files.length <= pathLimit && g.files.every(indexable))) return null
+  return groups.map(({ key, files }) => ({ key, files }))
+}
+
+export async function relatedFiles(history, query, current, previous) {
+  // Never pick an unrelated group just because it is the most recent.
+  const terms = [query, current?.files.slice(0, 3).join(' ')].filter(Boolean).join(' ')
+  if (!terms || continuation.test(terms)) return
+  const shown = new Set([...(current?.files || []), ...(previous?.files || [])])
+  const groups = await readGroups(history)
+  const candidates = groups?.filter(g => g.key !== current?.key && g.key !== previous?.key &&
+    g.files.some(file => !shown.has(file))) || []
+  return recall(candidates, terms, false)?.files
 }
 
 async function save(history, sessionID, mutate) {
@@ -45,20 +93,25 @@ async function save(history, sessionID, mutate) {
   const path = join(history, key + '.json')
   const existing = await readSession(path)
   const data = existing || emptySession(key)
+  const before = data.files
   mutate(data)
   data.updated = Date.now()
-  const temp = path + '.' + randomUUID()
-  try {
-    await writeFile(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
-    await rename(temp, path)
-  } finally {
-    await unlink(temp).catch(() => {})
-  }
+  await writeRecord(path, data)
   if (!existing) {
     for (const old of (await listSessions(history)).slice(keep)) {
       if (sessionFile.test(old.key + '.json')) {
         await unlink(join(history, old.key + '.json')).catch(() => {})
       }
+    }
+  }
+  // Only edits replace the array in record(). Serialize index changes on
+  // the same queue as the snapshots so adjacent tools cannot lose edits.
+  if (before !== data.files && data.files.length) {
+    const files = data.files.filter(indexable).slice(0, pathLimit)
+    const groups = await readGroups(history)
+    if (files.length && groups) {
+      const next = [{ key, files }, ...groups.filter(g => g.key !== key)]
+      await writeRecord(join(history, knowledgeFile), next.slice(0, groupLimit))
     }
   }
   return data

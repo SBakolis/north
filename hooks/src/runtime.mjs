@@ -1,6 +1,6 @@
 import { digest } from './config.mjs'
 import { editPaths, enforce, lint } from './edits.mjs'
-import { continuation, listSessions, recall, record, summary, update } from './history.mjs'
+import { continuation, listSessions, recall, record, relatedFiles, summary, update } from './history.mjs'
 import { retrieve } from './knowledge.mjs'
 import { brief, redact } from './privacy.mjs'
 
@@ -80,6 +80,7 @@ export function runtime({ root, history, options }) {
       const query = [s.query, options.captureGoals && s.current?.goal,
         previous?.files.slice(0, 3).join(' ')].filter(Boolean).join(' ')
       s.previous = previous ? summary(previous, options.captureGoals) : undefined
+      s.related = await relatedFiles(history, s.query, s.current, previous).catch(() => warnOnce('file associations'))
       s.knowledge = await retrieve(root, query, options).catch(() => { warnOnce('retrieval'); return '' })
       s.ready = true
     }
@@ -93,6 +94,7 @@ export function runtime({ root, history, options }) {
       sections.push('Active session: ' + JSON.stringify(summary(s.current, options.captureGoals)))
     }
     if (s.previous) sections.push('Previous session: ' + JSON.stringify(s.previous))
+    if (s.related) sections.push('Paths edited in the same earlier session (unverified): ' + JSON.stringify(s.related))
     if (s.knowledge) sections.push(s.knowledge)
     return sections.length > 1 ? sections.join('\n') : ''
   }

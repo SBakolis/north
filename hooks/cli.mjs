@@ -1,6 +1,6 @@
 import { link, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { defaults, ensureDirectory, inspect, locations, readSettings } from './src/config.mjs'
+import { defaults, ensureDirectory, globalLoader, inspect, locations, projectSettings, readSettings } from './src/config.mjs'
 import { evaluate, forgetSessions, listSessions } from './src/history.mjs'
 
 const usage = 'node hooks/cli.mjs enable|status|report|disable|forget|uninstall [project-root]'
@@ -25,6 +25,11 @@ async function moveSettings(from, to) {
   await unlink(from)
 }
 
+async function createSettings(path) {
+  await ensureDirectory(dirname(path))
+  await writeFile(path, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+}
+
 async function main([command, directory = '.', ...rest]) {
   if (!command || ['-h', '--help'].includes(command)) return console.log(usage)
   if (rest.length) throw new Error(usage)
@@ -32,31 +37,30 @@ async function main([command, directory = '.', ...rest]) {
   if (!(await stat(root)).isDirectory()) throw new Error('Expected a project directory')
   const { entry, settings, history } = locations(root)
   const disabled = settings + '.disabled'
+  const global = await globalLoader(entry)
   switch (command) {
     case 'enable': {
       const active = await readSettings(settings)
+      if (active && await inspect(disabled)) throw new Error('Conflicting settings at ' + settings + ' and ' + disabled)
       const saved = !active && await readSettings(disabled)
-      if (!await owned(entry)) {
+      if (!global && !await owned(entry)) {
         await ensureDirectory(dirname(entry))
         await writeFile(entry, entryText, { flag: 'wx', mode: 0o600 })
       }
       if (saved) await moveSettings(disabled, settings)
-      else if (!active) {
-        await ensureDirectory(dirname(settings))
-        await writeFile(settings, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-      }
+      else if (!active) await createSettings(settings)
       console.log('North hooks enabled for ' + root + '. Restart OpenCode.')
       console.log('Settings: ' + settings)
       break
     }
     case 'status': {
-      const config = await readSettings(settings)
-      console.log(JSON.stringify({ root, enabled: (await owned(entry)) && !!config,
+      const config = await projectSettings(settings, global)
+      console.log(JSON.stringify({ root, global, enabled: (global || await owned(entry)) && !!config,
         entry, settings, history, config }, null, 2))
       break
     }
     case 'report': {
-      const config = await readSettings(settings)
+      const config = await projectSettings(settings, global)
       const sessions = await listSessions(history)
       if (!sessions.length) console.log('No recorded sessions for ' + root)
       for (const data of sessions) {
@@ -75,7 +79,8 @@ async function main([command, directory = '.', ...rest]) {
       break
     }
     case 'disable':
-      await moveSettings(settings, disabled)
+      if (global && !await inspect(settings) && !await inspect(disabled)) await createSettings(disabled)
+      else await moveSettings(settings, disabled)
       console.log('Disabled for ' + root + '. Restart OpenCode. History and settings retained.')
       break
     case 'forget':
@@ -83,6 +88,7 @@ async function main([command, directory = '.', ...rest]) {
       console.log('Cleared local North hook history for ' + root)
       break
     case 'uninstall':
+      if (global) throw new Error('Managed by the North installer. Run ./install.sh and uncheck OpenCode hooks.')
       if (await owned(entry)) await unlink(entry)
       console.log('Removed the global North hook loader. Restart OpenCode. Settings and history retained.')
       break

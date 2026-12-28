@@ -86,20 +86,23 @@ and removal, and [architecture](docs/architecture.md) for the workflow.
 
 ## Optional OpenCode hooks
 
-From a permanent North checkout, enable [OpenCode hooks](docs/opencode-hooks.md)
-for one trusted project with Node.js 22 or newer. Restart OpenCode after enabling.
+Select **OpenCode hooks (all projects)** under **Installation**, or run this
+once from the North checkout and restart OpenCode and any running server.
 
 ```sh
-node hooks/cli.mjs enable /path/to/project
-node hooks/cli.mjs report /path/to/project
+./install.sh --hooks
 ```
 
-The plugin retrieves relevant North records, keeps a short local session history,
-checks edits before and after they run, tracks agent outcomes, and supplies
-checkpoints for compaction. By default, it saves a short goal excerpt and
-includes relevant evidence in model requests. Project ESLint is opt-in. The
-plugin has its own enable and removal commands and works independently of
-the skill installer.
+[Hooks](docs/opencode-hooks.md) work automatically in existing and future
+OpenCode projects. Each worktree builds its own private knowledge of files
+edited together and recent session activity. North can recall that context
+alongside relevant records from the project's `north/` directory. Only
+`/north-save` writes shared implementation memories. No project setup is required.
+
+Hooks also check edits, track tool outcomes and supply compaction checkpoints.
+Short goal excerpts are saved by default and relevant evidence can reach the
+model. Project ESLint is opt-in. The checkbox starts unchecked even with
+`--all`. Uncheck it to remove the global plugin while preserving project data.
 
 ## Project artifacts
 

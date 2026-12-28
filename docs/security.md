@@ -27,9 +27,16 @@ uncommitted is instructional. Configure the tool's own permissions for your envi
 
 ## Optional OpenCode hooks
 
-Only [enable hooks](opencode-hooks.md) for trusted projects. The global loader
-executes code from the linked North checkout. Review updates to that checkout.
-Project settings live in your user configuration. The plugin checks supported
+Selecting [OpenCode hooks](opencode-hooks.md) runs code from the linked North
+checkout for every OpenCode project, including newly opened repositories.
+Review checkout updates. The plugin reads repository documents as untrusted
+evidence. Only your user configuration can override hooks or enable project
+ESLint. To exclude a project, run `node hooks/cli.mjs disable /path/to/project`
+from North before opening that project in OpenCode. Restart any running server.
+
+The hook history and learned file groups are private to each canonical worktree
+path. Reusing the same directory for an unrelated repository can reuse its
+earlier history. Use `forget` before repurposing it. The plugin checks supported
 edit inputs before execution. Shell commands, other tools and indirect changes
 can bypass those checks. OpenCode permissions and process isolation remain
 important. Enabling ESLint runs local tooling, its configuration and plugins
@@ -39,4 +46,5 @@ Selected excerpts, paths, task history and diagnostics can reach the configured
 model. Keep secrets out of prompts and project knowledge. Filtering covers
 common credentials and cannot guarantee removal. Turn off `captureGoals` to omit
 goal and todo excerpts from history. Stop OpenCode and use `forget` to erase
-earlier snapshots. This leaves OpenCode's own conversation history intact.
+earlier snapshots and learned file groups. This leaves shared project memories
+and OpenCode's own conversation history intact.

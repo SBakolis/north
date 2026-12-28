@@ -11,7 +11,7 @@ use tool::Tool;
 
 const HELP: &str = "North installer
 
-Usage: ./install.sh [--tool opencode|claude] [--all | --skills NAME,NAME] [--openspec] [--merge]
+Usage: ./install.sh [--tool opencode|claude] [--all | --skills NAME,NAME] [--openspec] [--merge] [--hooks]
        ./install.sh [--tool opencode|claude] --uninstall
 
 With no options, choose a tool, then open its categorized installer checklist.
@@ -24,6 +24,9 @@ With no options, choose a tool, then open its categorized installer checklist.
                  Include north-pipeline for its commands, skills, and memory
                  Required skill dependencies are included automatically
   --openspec     Install OpenSpec globally with npm if missing (Node.js 20.19.0+)
+                 Alone, keeps the current skill selection (all on first install)
+  --hooks        Install OpenCode hooks globally for all projects, with separate
+                 knowledge per worktree. Optional even with --all.
                  Alone, keeps the current skill selection (all on first install)
   --merge        OpenCode: merge North into opencode.json/jsonc; keep AGENTS.md
                  Claude Code: keep CLAUDE.md and add an @import of North's rules
@@ -49,8 +52,11 @@ fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let mut repo = None;
     let mut tool = None;
-    let mut action = None;
+    let mut all = false;
+    let mut skills = None;
+    let mut uninstall = false;
     let mut openspec = false;
+    let mut hooks = false;
     let mut merge = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -69,62 +75,54 @@ fn run() -> Result<()> {
                 );
             }
             "--openspec" if !openspec => openspec = true,
+            "--hooks" if !hooks => hooks = true,
             "--merge" if !merge => merge = true,
-            "--all" | "--skills" | "--uninstall" if action.is_none() => {
-                action = Some(match arg.as_str() {
-                    "--all" => ui::Action::Apply {
-                        skills: None,
-                        openspec: false,
-                        merge: false,
-                    },
-                    "--uninstall" => ui::Action::Uninstall,
-                    _ => {
-                        let list = args
-                            .next()
-                            .context("--skills needs a comma-separated list")?;
-                        let names = if list.is_empty() {
-                            BTreeSet::new()
-                        } else {
-                            list.split(',').map(str::to_owned).collect()
-                        };
-                        ui::Action::Apply {
-                            skills: Some(names),
-                            openspec: false,
-                            merge: false,
-                        }
-                    }
+            "--uninstall" if !uninstall => uninstall = true,
+            "--all" if !all && skills.is_none() => all = true,
+            "--skills" if !all && skills.is_none() => {
+                let list = args
+                    .next()
+                    .context("--skills needs a comma-separated list")?;
+                skills = Some(if list.is_empty() {
+                    BTreeSet::new()
+                } else {
+                    list.split(',').map(str::to_owned).collect()
                 });
             }
             _ => bail!("Unknown or conflicting option: {arg}\n{HELP}"),
         }
     }
 
-    if (openspec || merge) && matches!(action, Some(ui::Action::Uninstall)) {
-        bail!("--openspec and --merge cannot be combined with --uninstall");
+    let applying = openspec || merge || hooks || all || skills.is_some();
+    if applying && uninstall {
+        bail!("--uninstall cannot be combined with installation options");
+    }
+    if hooks && tool == Some(Tool::Claude) {
+        bail!("--hooks is only available for OpenCode");
     }
 
     let repo = repo.context("Run this installer through install.sh")?;
-    let unattended = openspec || merge || action.is_some();
-    let (installation, action) = if unattended {
+    let (installation, action) = if applying || uninstall {
         let installation = load(&repo, tool.unwrap_or_default())?;
-        let action = match action {
-            Some(ui::Action::Apply { skills, .. }) => ui::Action::Apply {
-                skills,
+        let action = if uninstall {
+            ui::Action::Uninstall
+        } else {
+            ui::Action::Apply {
+                skills: if all {
+                    installation.skill_names()
+                } else {
+                    skills.unwrap_or_else(|| installation.selected_skills())
+                },
                 openspec,
+                hooks: hooks || installation.hooks_selected(),
                 merge: merge || installation.merging(),
-            },
-            Some(ui::Action::Uninstall) => ui::Action::Uninstall,
-            _ => ui::Action::Apply {
-                skills: Some(installation.selected_skills()),
-                openspec,
-                merge: merge || installation.merging(),
-            },
+            }
         };
         (installation, action)
     } else {
         if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
             bail!(
-                "The interactive installer needs a terminal. Use --all, --skills LIST, --openspec, --merge, or --uninstall for unattended use."
+                "The interactive installer needs a terminal. Use --all, --skills LIST, --openspec, --hooks, --merge, or --uninstall for unattended use."
             );
         }
         let tools: Vec<Tool> = match tool {
@@ -168,13 +166,13 @@ fn run() -> Result<()> {
     };
     match action {
         ui::Action::Apply {
-            skills,
+            skills: selected,
             openspec,
+            hooks,
             merge,
         } => {
-            let selected = skills.unwrap_or_else(|| installation.skill_names());
             let resolved = installation.resolved_skills(&selected)?;
-            installation.apply_with_merge(&selected, merge)?;
+            installation.apply_options(&selected, merge, hooks)?;
             println!(
                 "North installed for {} in {} with {} enabled skills. Rerun ./install.sh to manage or uninstall it.",
                 installation.tool.label(),
@@ -185,6 +183,15 @@ fn run() -> Result<()> {
             if !included.is_empty() {
                 println!("Automatically included: {}.", included.join(", "));
             }
+            if hooks {
+                println!(
+                    "OpenCode hooks installed for all projects. Each worktree keeps its own local knowledge. Restart OpenCode and any running server."
+                );
+            } else if installation.hooks_selected() {
+                println!(
+                    "OpenCode hooks removed. Restart OpenCode and any running server. Project knowledge is preserved."
+                );
+            }
             if openspec {
                 openspec::ensure_installed()
                     .context("North was saved, but OpenSpec setup failed")?;
@@ -192,6 +199,11 @@ fn run() -> Result<()> {
         }
         ui::Action::Uninstall => {
             installation.uninstall()?;
+            if installation.hooks_selected() {
+                println!(
+                    "Restart OpenCode and any running server. Project knowledge is preserved."
+                );
+            }
             println!(
                 "North removed from {}, including its merged config additions. Any saved {} has been restored to {}.",
                 installation.tool.label(),

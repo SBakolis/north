@@ -142,7 +142,17 @@ for (const version of ['V1', 'V2']) {
       test('orchard smoke', () => require('node:assert').strictEqual(require('./citrus.json').value, 42))
     `)
     const { baseURL, requests } = await fixture(t, cwd, v2)
-    await north('enable')
+    const install = (...args) => run(resolve(process.env.NORTH_INSTALLER_BIN), [
+      '--repo', dirname(dirname(cli)), ...args,
+    ])
+    if (process.env.NORTH_INSTALLER_BIN) {
+      await install('--skills', '', '--hooks')
+      const { global, enabled, settings } = JSON.parse(await north('status'))
+      assert.ok(global && enabled)
+      await assert.rejects(readFile(settings), { code: 'ENOENT' })
+    } else {
+      await north('enable')
+    }
     await writeFile(join(env.XDG_CONFIG_HOME, 'opencode/opencode.json'), JSON.stringify(provider(v2, baseURL)))
     const output = await opencode('Update the citrus orchard settings in citrus.json.')
     const session = output.match(/"sessionID":"(ses_[^"]+)"/)?.[1]
@@ -170,5 +180,15 @@ for (const version of ['V1', 'V2']) {
     await opencode('--session', session, 'Verify the citrus orchard settings.')
     assert.ok(requests.length > count, 'expected a new model request after restart')
     assert.match(system(requests.at(-1)), /Active session: .*citrus\.json.*Last observed test passed/)
+    if (process.env.NORTH_INSTALLER_BIN) {
+      const { history } = JSON.parse(await north('status'))
+      const index = join(history, 'knowledge.json')
+      const knowledge = await readFile(index, 'utf8')
+      assert.deepEqual(JSON.parse(knowledge)[0].files, ['citrus.json'])
+      await install('--uninstall')
+      assert.equal(JSON.parse(await north('status')).enabled, false)
+      assert.equal(await readFile(index, 'utf8'), knowledge)
+      assert.match(await north('report'), /Last observed test passed/)
+    }
   })
 }

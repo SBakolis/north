@@ -19,8 +19,9 @@ const NORTH_BANNER: &str = r" _   _  ___  ____ _____ _   _
 
 pub enum Action {
     Apply {
-        skills: Option<BTreeSet<String>>,
+        skills: BTreeSet<String>,
         openspec: bool,
+        hooks: bool,
         merge: bool,
     },
     Uninstall,
@@ -52,6 +53,7 @@ enum Entry {
     Pipeline,
     Skill(String),
     OpenSpec,
+    Hooks,
     Merge,
 }
 
@@ -63,6 +65,7 @@ impl Entry {
             Self::AutoCommit => "Auto commit",
             Self::Pipeline => "North pipeline",
             Self::OpenSpec => "OpenSpec CLI (install if missing; npm global)",
+            Self::Hooks => "OpenCode hooks (all projects)",
             Self::Merge => tool.merge_label(),
         }
     }
@@ -95,8 +98,11 @@ fn entries(installation: &Installation) -> Vec<Entry> {
         Entry::Heading("OpenSpec"),
         Entry::OpenSpec,
         Entry::Heading("Installation"),
-        Entry::Merge,
     ]);
+    if installation.tool == Tool::OpenCode {
+        entries.push(Entry::Hooks);
+    }
+    entries.push(Entry::Merge);
     entries
 }
 
@@ -115,12 +121,24 @@ fn move_selection(entries: &[Entry], list: &mut ListState, forward: bool) {
     }
 }
 
-fn toggle_entry(
-    entry: &Entry,
-    selected: &mut BTreeSet<String>,
-    openspec: &mut bool,
-    merge: &mut bool,
-) {
+#[derive(Default)]
+struct InstallOptions {
+    openspec: bool,
+    hooks: bool,
+    merge: bool,
+}
+
+impl InstallOptions {
+    fn new(installation: &Installation) -> Self {
+        Self {
+            openspec: false,
+            hooks: installation.hooks_selected(),
+            merge: installation.merging(),
+        }
+    }
+}
+
+fn toggle_entry(entry: &Entry, selected: &mut BTreeSet<String>, options: &mut InstallOptions) {
     let name = match entry {
         Entry::AutoCommit => AUTO_COMMIT,
         Entry::Pipeline => {
@@ -136,11 +154,15 @@ fn toggle_entry(
         }
         Entry::Skill(name) => name,
         Entry::OpenSpec => {
-            *openspec = !*openspec;
+            options.openspec = !options.openspec;
+            return;
+        }
+        Entry::Hooks => {
+            options.hooks = !options.hooks;
             return;
         }
         Entry::Merge => {
-            *merge = !*merge;
+            options.merge = !options.merge;
             return;
         }
         Entry::Heading(_) => return,
@@ -293,8 +315,7 @@ fn checklist(
     back: bool,
 ) -> io::Result<Option<Action>> {
     let mut selected = installation.selected_skills();
-    let mut openspec = false;
-    let mut merge = installation.merging();
+    let mut options = InstallOptions::new(installation);
     let entries = entries(installation);
     let mut list = ListState::default();
     move_selection(&entries, &mut list, true);
@@ -307,8 +328,7 @@ fn checklist(
                 &selected,
                 &mut list,
                 confirming_uninstall,
-                openspec,
-                merge,
+                &options,
                 back,
             )
         })?;
@@ -342,16 +362,17 @@ fn checklist(
             }
             KeyCode::Char(' ') => {
                 if let Some(entry) = list.selected().and_then(|index| entries.get(index)) {
-                    toggle_entry(entry, &mut selected, &mut openspec, &mut merge);
+                    toggle_entry(entry, &mut selected, &mut options);
                 }
             }
             KeyCode::Char('a') => select_regular_skills(installation, &mut selected, true),
             KeyCode::Char('n') => select_regular_skills(installation, &mut selected, false),
             KeyCode::Enter => {
                 return Ok(Some(Action::Apply {
-                    skills: Some(selected),
-                    openspec,
-                    merge,
+                    skills: selected,
+                    openspec: options.openspec,
+                    hooks: options.hooks,
+                    merge: options.merge,
                 }));
             }
             KeyCode::Char('u') if installation.installed() => confirming_uninstall = true,
@@ -390,15 +411,13 @@ fn render_banner(frame: &mut Frame, area: ratatui::layout::Rect) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render(
     frame: &mut Frame,
     installation: &Installation,
     selected: &BTreeSet<String>,
     list: &mut ListState,
     confirming: bool,
-    openspec: bool,
-    merge: bool,
+    options: &InstallOptions,
     back: bool,
 ) {
     let tool = installation.tool;
@@ -413,7 +432,7 @@ fn render(
     let intro = format!(
         "{}\nChoose workflows and skills. Instructions, agents and /north are included.\n{}",
         installation.config.display(),
-        if merge {
+        if options.merge {
             tool.merge_summary()
         } else {
             tool.replace_summary()
@@ -445,8 +464,9 @@ fn render(
                     selected.contains(name),
                     !selected.contains(name) && resolved.contains(name),
                 ),
-                Entry::OpenSpec => (openspec, false),
-                Entry::Merge => (merge, false),
+                Entry::OpenSpec => (options.openspec, false),
+                Entry::Hooks => (options.hooks, false),
+                Entry::Merge => (options.merge, false),
                 Entry::Heading(_) => unreachable!(),
             };
             ListItem::new(format!(
@@ -552,11 +572,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            &rows[rows.len() - 4..],
+            &rows[rows.len() - 5..],
             &[
                 Entry::Heading("OpenSpec"),
                 Entry::OpenSpec,
                 Entry::Heading("Installation"),
+                Entry::Hooks,
                 Entry::Merge,
             ]
         );
@@ -575,7 +596,10 @@ mod tests {
     fn both_tools_offer_the_same_skill_catalog() {
         let (_temp, opencode) = fixture();
         let (_temp, claude) = fixture_for(Tool::Claude);
-        assert_eq!(entries(&opencode), entries(&claude));
+        assert_eq!(regular_skills(&opencode), regular_skills(&claude));
+        let mut rows = entries(&opencode);
+        rows.retain(|entry| *entry != Entry::Hooks);
+        assert_eq!(rows, entries(&claude));
         assert_eq!(
             Entry::Merge.label(Tool::Claude),
             "Merge installations (import North into CLAUDE.md)"
@@ -584,6 +608,38 @@ mod tests {
             Entry::Merge.label(Tool::OpenCode),
             Entry::Merge.label(Tool::Claude)
         );
+    }
+
+    #[test]
+    fn opencode_hooks_start_unchecked_and_toggle_independently() {
+        let (_temp, installation) = fixture();
+        let rows = entries(&installation);
+        let index = rows.iter().position(|row| *row == Entry::Hooks).unwrap();
+        let mut list = ListState::default().with_selected(Some(index));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut selected = installation.selected_skills();
+        let mut options = InstallOptions::new(&installation);
+        for mark in [" ", "x", " "] {
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        &installation,
+                        &selected,
+                        &mut list,
+                        false,
+                        &options,
+                        false,
+                    )
+                })
+                .unwrap();
+            assert!(
+                screen(&terminal).contains(&format!("> [{mark}] OpenCode hooks (all projects)"))
+            );
+            assert_eq!(selected, installation.selected_skills());
+            assert!(!options.openspec && !options.merge);
+            toggle_entry(&rows[index], &mut selected, &mut options);
+        }
     }
 
     #[test]
@@ -612,7 +668,11 @@ mod tests {
     fn regular_skill_shortcuts_preserve_workflow_and_installation_choices() {
         let (_temp, installation) = fixture();
         let mut selected = installation.skill_names();
-        let (mut openspec, mut merge) = (true, true);
+        let mut options = InstallOptions {
+            openspec: true,
+            hooks: true,
+            merge: true,
+        };
         select_regular_skills(&installation, &mut selected, false);
         assert_eq!(
             selected,
@@ -623,26 +683,26 @@ mod tests {
             assert!(resolved.contains(*name));
         }
 
-        toggle_entry(&Entry::Pipeline, &mut selected, &mut openspec, &mut merge);
+        toggle_entry(&Entry::Pipeline, &mut selected, &mut options);
         assert_eq!(selected, BTreeSet::from([AUTO_COMMIT.into()]));
         assert_eq!(
             installation.resolved_skills(&selected).unwrap(),
             BTreeSet::from([AUTO_COMMIT.into()])
         );
-        assert!(openspec && merge);
+        assert!(options.openspec && options.hooks && options.merge);
 
         select_regular_skills(&installation, &mut selected, true);
         assert!(!pipeline_enabled(&selected));
         assert!(selected.contains(AUTO_COMMIT));
         assert!(regular_skills(&installation).is_subset(&selected));
-        toggle_entry(&Entry::Pipeline, &mut selected, &mut openspec, &mut merge);
+        toggle_entry(&Entry::Pipeline, &mut selected, &mut options);
         assert!(pipeline_enabled(&selected));
-        toggle_entry(&Entry::AutoCommit, &mut selected, &mut openspec, &mut merge);
+        toggle_entry(&Entry::AutoCommit, &mut selected, &mut options);
         let resolved = installation.resolved_skills(&selected).unwrap();
         assert!(resolved.contains("commit"));
         assert!(!resolved.contains(AUTO_COMMIT));
         assert!(pipeline_enabled(&selected));
-        assert!(openspec && merge);
+        assert!(options.openspec && options.hooks && options.merge);
     }
 
     #[test]
@@ -667,8 +727,11 @@ mod tests {
                                     &installation.selected_skills(),
                                     &mut list,
                                     confirming,
-                                    true,
-                                    true,
+                                    &InstallOptions {
+                                        openspec: true,
+                                        hooks: tool == Tool::OpenCode,
+                                        merge: true,
+                                    },
                                     true,
                                 )
                             })
@@ -710,8 +773,7 @@ mod tests {
                     &BTreeSet::new(),
                     &mut ListState::default().with_selected(Some(1)),
                     false,
-                    false,
-                    false,
+                    &InstallOptions::default(),
                     false,
                 )
             })
@@ -752,8 +814,7 @@ mod tests {
                         &selected,
                         &mut ListState::default().with_selected(Some(index)),
                         false,
-                        false,
-                        false,
+                        &InstallOptions::default(),
                         false,
                     )
                 })
