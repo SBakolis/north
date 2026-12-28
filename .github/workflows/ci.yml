@@ -8,6 +8,19 @@ permissions:
   contents: read
 
 jobs:
+  opencode-hooks:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test OpenCode hooks and project isolation
+        run: node --test hooks/test/*.test.mjs
+
   install:
     strategy:
       matrix:
