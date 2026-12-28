@@ -84,6 +84,25 @@ subagent to plan the login change" in Claude Code.
 See [installation](docs/installation.md) for existing configurations, updates,
 and removal, and [architecture](docs/architecture.md) for the workflow.
 
+## Optional OpenCode hooks
+
+From a permanent North checkout, enable [OpenCode hooks](docs/opencode-hooks.md)
+for one trusted project with Node.js 22 or newer. Restart OpenCode after enabling.
+
+```sh
+node hooks/cli.mjs enable /path/to/project
+node hooks/cli.mjs report /path/to/project
+```
+
+The plugin retrieves relevant North records, keeps a short local session history,
+checks edits before and after they run, tracks agent outcomes, and supplies
+checkpoints for compaction. By default, it saves a short goal excerpt and
+includes relevant evidence in model requests. Project ESLint is opt-in. The
+plugin has its own enable and removal commands and works independently of
+the skill installer.
+
+## Project artifacts
+
 See the [execution plan format](docs/plan-format.md) for linked task files,
 statuses, and resuming work. Plans and memories live in the working project,
 honoring its configured North directory. Coordination runs through agent

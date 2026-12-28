@@ -6,6 +6,13 @@ global configuration of OpenCode or Claude Code. The tool loads the instructions
 and executes the subagents with its native delegation tool (Task in OpenCode,
 Agent in Claude Code).
 
+The optional [OpenCode hooks](opencode-hooks.md) run inside the server for
+explicitly enabled worktrees. `hooks/src/plugin.mjs` adapts V1 and V2 events
+to a shared runtime. It reads relevant North and OpenSpec records, keeps
+session snapshots outside the checkout and applies project-specific edit rules.
+The installed skills still own verified memories, plan progress and preferences.
+The plugin does not change the command lifecycle or the Claude Code integration.
+
 Assets are split by what differs between tools. `assets/skills/` is shared:
 both tools read the same `SKILL.md` format. `assets/opencode/` and
 `assets/claude/` each hold the tool's `instructions/core.md`, `agents/`, and

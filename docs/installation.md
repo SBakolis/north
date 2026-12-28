@@ -5,8 +5,10 @@ location. Install Rust and Cargo (Rust 1.88 or newer) from [rustup](https://rust
 then run `./install.sh` from the checkout, or invoke its absolute path from any
 directory. The POSIX shell script builds and launches a small Ratatui installer.
 The first build needs internet access to download the locked Rust dependencies;
-subsequent runs reuse the build. No North daemon, OpenCode plugin, or Claude Code
-plugin is installed.
+subsequent runs reuse the build. The installer manages the instructions, agents,
+commands and skills. Manage [optional OpenCode hooks](opencode-hooks.md) separately
+with `node hooks/cli.mjs`. Before moving or removing a checkout used by the
+plugin, run `node hooks/cli.mjs uninstall` from that checkout.
 
 ## Choose a tool
 
@@ -179,10 +181,9 @@ if neither exists. It preserves JSONC comments and unrelated formatting.
 North's defaults come from `assets/opencode/opencode.json`; the installer also
 adds the absolute path to North's shared instructions. Objects merge recursively,
 missing settings are added, and arrays (including `plugin` and `instructions`)
-are extended with unique entries. Existing scalar values win conflicts. This
-supports future bundled plugins by adding their entries to the `plugin` array in
-North's config; no plugins are bundled yet. OpenCode loads configured plugins
-itself. Merge mode leaves your `AGENTS.md` active alongside North's instructions,
+are extended with unique entries. Existing scalar values win conflicts. The
+optional hook loader uses OpenCode's plugin discovery directory and leaves
+these settings untouched. Merge mode leaves your `AGENTS.md` active alongside North's instructions,
 as described in [OpenCode's custom instructions documentation](https://opencode.ai/docs/rules/#custom-instructions).
 
 For Claude Code, merge mode appends one line to `CLAUDE.md` in
